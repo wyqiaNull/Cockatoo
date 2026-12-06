@@ -1,0 +1,274 @@
+import AppKit
+import CockatooCore
+import CoreGraphics
+
+/// 管理一只鹦鹉、它所在的显示器，以及桌面窗口和输入事件的生命周期。
+@MainActor
+final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private var panel: BirdPanel!
+    private var view: BirdView!
+    private var bird: Bird?
+    private var displayID: CGDirectDisplayID?
+    private var statusItem: NSStatusItem!
+    private let visibilityItem = NSMenuItem()
+    private var pointerMonitors: [Any] = []
+    private var windowTimer: Timer?
+    private var frameTimer: Timer?
+    private var lastStep: TimeInterval = 0
+    private var animationStart: TimeInterval = 0
+    private var lastVisualChange: TimeInterval = 0
+    private var nextCrest: TimeInterval = 0
+    private var userHidden = false
+    private var screenLocked = false
+    private var sessionInactive = false
+    private var displayAsleep = false
+    private var visible: Bool { !userHidden && !screenLocked && !sessionInactive && !displayAsleep }
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        do { view = try BirdView() } catch {
+            NSLog("Cockatoo 无法加载动作图集：%@", error.localizedDescription); NSApp.terminate(nil); return
+        }
+        panel = BirdPanel()
+        panel.contentView = view
+        panel.delegate = self
+        view.clickBird = { [weak self] in self?.takeControl() }
+        view.press = { [weak self] key, down in self?.change(key, down: down) }
+        view.escape = { [weak self] in self?.giveUpControl() }
+        setupMenu()
+        observeDesktop()
+
+        // 启动时取鼠标所在屏幕。后续更新只根据显示器编号定位。
+        let screens = NSScreen.screens
+        displayID = (screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? screens.first)?.displayID
+        if let session = CGSessionCopyCurrentDictionary() as? [String: Any] {
+            sessionInactive =
+                session[kCGSessionOnConsoleKey as String] as? Bool == false
+                || session[kCGSessionLoginDoneKey as String] as? Bool == false
+            screenLocked = session["CGSSessionScreenIsLocked"] as? Bool == true
+        }
+        refreshVisibility()
+    }
+
+    private func setupMenu() {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let button = statusItem.button
+        button?.image = NSImage(systemSymbolName: "bird.fill", accessibilityDescription: "Cockatoo")
+        button?.toolTip = "Cockatoo · 葵花凤头鹦鹉"
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for title in ["Cockatoo · 葵花凤头鹦鹉", "点击鹦鹉开始操控", "A / D 移动，空格上飞，Esc 退出操控"] {
+            menu.addItem(withTitle: title, action: nil, keyEquivalent: "").isEnabled = false
+        }
+        menu.addItem(.separator())
+        visibilityItem.target = self
+        visibilityItem.action = #selector(toggleVisibility)
+        menu.addItem(visibilityItem)
+        let quit = menu.addItem(withTitle: "退出 Cockatoo", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.target = NSApp
+        statusItem.menu = menu
+    }
+
+    private func observeDesktop() {
+        let ws = NSWorkspace.shared.notificationCenter
+        ws.addObserver(
+            self, selector: #selector(sessionAway), name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        ws.addObserver(
+            self, selector: #selector(sessionBack), name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        ws.addObserver(self, selector: #selector(sleepDisplay), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        ws.addObserver(self, selector: #selector(wakeDisplay), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        ws.addObserver(
+            self, selector: #selector(pollDesktop), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(pollDesktop), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        let dist = DistributedNotificationCenter.default()
+        dist.addObserver(self, selector: #selector(lockScreen), name: .init("com.apple.screenIsLocked"), object: nil)
+        dist.addObserver(self, selector: #selector(unlockScreen), name: .init("com.apple.screenIsUnlocked"), object: nil)
+
+        // 鼠标移过透明空白时，整扇面板让点击穿过。这里只观察鼠标，不注册全局键盘监听。
+        let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let m = NSEvent.addGlobalMonitorForEvents(
+            matching: [.mouseMoved, .leftMouseDragged, clicks],
+            handler: { [weak self] event in
+                guard let self, self.visible else { return }
+                if event.type == .mouseMoved || event.type == .leftMouseDragged {
+                    self.updateHitRegion()
+                } else if self.bird?.controlled == true {
+                    self.giveUpControl()
+                }
+            })
+        {
+            pointerMonitors.append(m)
+        }
+        if let m = NSEvent.addLocalMonitorForEvents(
+            matching: .mouseMoved,
+            handler: { [weak self] event in
+                self?.updateHitRegion()
+                return event
+            })
+        {
+            pointerMonitors.append(m)
+        }
+    }
+
+    @objc private func toggleVisibility() { userHidden.toggle(); refreshVisibility() }
+    @objc private func lockScreen() { screenLocked = true; refreshVisibility() }
+    @objc private func unlockScreen() { screenLocked = false; refreshVisibility() }
+    @objc private func sessionAway() { sessionInactive = true; refreshVisibility() }
+    @objc private func sessionBack() { sessionInactive = false; refreshVisibility() }
+    @objc private func sleepDisplay() { displayAsleep = true; refreshVisibility() }
+    @objc private func wakeDisplay() { displayAsleep = false; refreshVisibility() }
+
+    private func refreshVisibility() {
+        visibilityItem.title = userHidden ? "显示鹦鹉" : "隐藏鹦鹉"
+        guard visible else {
+            panel.acceptsControl = false
+            bird?.releaseControl()
+            panel.orderOut(nil)
+            frameTimer?.invalidate(); frameTimer = nil
+            windowTimer?.invalidate(); windowTimer = nil
+            view.isPaused = true
+            return
+        }
+        // 重新显示时先读新窗口位置。解锁不会改变用户手动隐藏的选择。
+        lastStep = now
+        nextCrest = now + Double.random(in: 7...14)
+        lastVisualChange = now
+        view.isPaused = false
+        pollDesktop()
+        if bird != nil { panel.orderFrontRegardless() }
+        if windowTimer == nil {
+            let timer = Timer(
+                timeInterval: 0.10, target: self, selector: #selector(pollDesktop), userInfo: nil, repeats: true)
+            timer.tolerance = 0.015
+            RunLoop.main.add(timer, forMode: .common)
+            windowTimer = timer
+        }
+    }
+
+    @objc private func pollDesktop() {
+        guard visible else { return }
+        let screens = NSScreen.screens
+        guard let primary = screens.first else { panel.orderOut(nil); return }
+        let screen = screens.first { $0.displayID == displayID } ?? primary
+        let windows = DesktopReader.windows(on: screen.frame, primaryTop: primary.frame.maxY)
+        advanceClock()
+        if displayID != screen.displayID || bird == nil {
+            // 目标屏断开时才改选主屏，从新地面中央开始。
+            if bird?.controlled == true { giveUpControl() }
+            displayID = screen.displayID
+            bird = Bird(desktop: Desktop(screen: screen.frame, windows: windows ?? []))
+        } else if let bird, bird.desktop.screen != screen.frame || (windows != nil && windows != bird.desktop.windows) {
+            self.bird?.updateDesktop(Desktop(screen: screen.frame, windows: windows ?? bird.desktop.windows))
+        }
+        if !panel.isVisible { panel.orderFrontRegardless() }
+        present()
+    }
+
+    private func advanceClock() {
+        let t = now
+        // 从菜单跟踪或睡眠返回时不补跑积压的时间。按键之间仍按实际间隔积分。
+        bird?.advance(min(0.12, max(0, t - lastStep)))
+        lastStep = t
+    }
+
+    @objc private func stepFrame() { advanceClock(); present() }
+
+    private func present() {
+        guard let bird else { return }
+        let t = now
+        var action = bird.animation
+        if action == .rest {
+            if view.action == .crest {
+                if t - animationStart < Double(BirdAnimation.crest.frames) / BirdAnimation.crest.fps {
+                    action = .crest
+                } else {
+                    nextCrest = t + Double.random(in: 9...23)
+                }
+            } else if view.action != .rest {
+                nextCrest = t + Double.random(in: 9...23)
+            } else if t >= nextCrest {
+                action = .crest
+            }
+        }
+        if action != view.action {
+            // 同一次上飞中转向，沿用当前翼拍的进度。
+            let turningInFlight = (action == .flap && view.action == .frontFlap)
+                || (action == .frontFlap && view.action == .flap)
+            if !turningInFlight { animationStart = t }
+        }
+        let frame = Int(max(0, t - animationStart) * action.fps) % action.frames
+        if action != view.action || frame != view.index || bird.facing != view.facing {
+            view.isPaused = false
+            view.display(action, frame: frame, facing: bird.facing)
+            lastVisualChange = t
+        }
+        let origin = CGPoint(x: bird.position.x - BirdAnimation.size.width / 2, y: bird.position.y)
+        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+        updateHitRegion()
+
+        // 停稳后留出最后一帧的显示时间，然后暂停 SpriteKit 和动作时钟，保留低频窗沿检测。
+        if action != .rest || t - lastVisualChange < 0.08 {
+            if frameTimer == nil {
+                let timer = Timer(
+                    timeInterval: 1.0 / 60, target: self, selector: #selector(stepFrame), userInfo: nil, repeats: true)
+                RunLoop.main.add(timer, forMode: .common)
+                frameTimer = timer
+            }
+        } else {
+            frameTimer?.invalidate(); frameTimer = nil
+            view.isPaused = true
+        }
+    }
+
+    private func updateHitRegion() {
+        guard visible, panel.isVisible else { return }
+        let local = panel.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let ignore = !view.containsBird(at: local)
+        if panel.ignoresMouseEvents != ignore { panel.ignoresMouseEvents = ignore }
+    }
+
+    private func takeControl() {
+        guard visible, bird != nil else { return }
+        advanceClock()
+        panel.acceptsControl = true
+        panel.makeKey()
+        if panel.isKeyWindow, panel.makeFirstResponder(view) { bird?.takeControl() } else { panel.acceptsControl = false }
+    }
+
+    private func change(_ key: BirdKey, down: Bool) {
+        guard bird?.controlled == true else { return }
+        advanceClock()
+        if down { bird?.keyDown(key) } else { bird?.keyUp(key) }
+        present()
+    }
+
+    private func giveUpControl() {
+        guard bird?.controlled == true else { return }
+        advanceClock()
+        bird?.releaseControl()
+        panel.acceptsControl = false
+        // 非激活面板收起时 AppKit 把键盘还给原应用，再只显示、不取焦点。
+        if panel.isKeyWindow { panel.orderOut(nil); if visible { panel.orderFrontRegardless() } }
+        if visible { present() }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        // 点击其他应用时不调整窗口顺序，避免重新抢走刚交还的焦点。
+        if bird?.controlled == true {
+            advanceClock()
+            bird?.releaseControl()
+            panel.acceptsControl = false
+            if visible { present() }
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        for monitor in pointerMonitors { NSEvent.removeMonitor(monitor) }
+        windowTimer?.invalidate()
+        frameTimer?.invalidate()
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+        DistributedNotificationCenter.default().removeObserver(self)
+        NotificationCenter.default.removeObserver(self)
+    }
+}

@@ -1,5 +1,7 @@
 # Cockatoo
 
+中文 | [English](README-en.md)
+
 Cockatoo 是一只 macOS 桌宠。你可以操控这只葵花凤头鹦鹉沿着窗口上沿散步，也可以让它从一扇窗口滑翔到另一扇。停下来时，它偶尔会朝你竖起羽冠。
 
 ![鹦鹉展冠、行走和飞行的动画预览](assets/motion.gif)

@@ -1,0 +1,18 @@
+# macOS
+.DS_Store
+
+# Swift Package Manager
+.build/
+
+# Xcode
+DerivedData/
+xcuserdata/
+*.xcuserstate
+
+# Codex
+.codex/
+.agents
+AGENTS.md
+
+# Private files and directories
+.private

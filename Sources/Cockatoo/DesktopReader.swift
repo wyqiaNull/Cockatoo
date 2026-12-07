@@ -4,14 +4,28 @@ import CoreGraphics
 
 @MainActor
 enum DesktopReader {
+    /// 用鼠标命中近似判断窗沿是否可见。可见但允许点击穿透的内容不会挡住落脚。
+    /// 查询从最前方开始，只在命中 Cockatoo 自己的面板时跳过它，保留其他前窗的遮挡。
+    static func desktop(on screen: NSScreen, windows: [DesktopWindow], ignoringPanel panelNumber: Int) -> Desktop {
+        Desktop(screen: screen.frame, windows: windows, pixelSize: 1 / screen.backingScaleFactor) { point in
+            var hit = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: 0)
+            if hit == panelNumber && hit > 0 {
+                hit = NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: hit)
+            }
+            return hit > 0 ? UInt32(exactly: hit) : nil
+        }
+    }
+
     /// 只读取窗口编号、所属进程、层级和矩形。读取失败保留上一帧，不把失败当作关窗。
     static func windows(
-        on screen: CGRect, primaryTop: CGFloat, excludingPID: Int32 = ProcessInfo.processInfo.processIdentifier
+        on display: NSScreen, primaryTop: CGFloat, near foot: CGPoint? = nil,
+        excludingPID: Int32 = ProcessInfo.processInfo.processIdentifier
     ) -> [DesktopWindow]? {
         guard
             let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
                 as? [[String: Any]]
         else { return nil }
+        let screen = display.frame
         let dockLevel = Int(CGWindowLevelForKey(.dockWindow))
         let normal = Int(CGWindowLevelForKey(.normalWindow))
         let floating = Int(CGWindowLevelForKey(.floatingWindow)), modal = Int(CGWindowLevelForKey(.modalPanelWindow))
@@ -36,7 +50,7 @@ enum DesktopReader {
             if layer == dockLevel, NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.dock" {
                 guard
                     let rect = dockFrame(
-                        in: frame, on: screen, pointer: NSEvent.mouseLocation,
+                        in: frame, on: screen, visibleFrame: display.visibleFrame, near: foot ?? CGPoint(x: screen.midX, y: screen.midY),
                         hitsDock: { point in
                             NSWindow.windowNumber(at: point, belowWindowWithWindowNumber: above) == Int(id)
                         })

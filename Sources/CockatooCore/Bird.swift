@@ -24,7 +24,7 @@ public enum Motion: Equatable, Sendable {
     case startled(riseRemaining: TimeInterval)
 }
 
-/// 计算固定站立点的位置。只接受按键、经过的时间和窗口快照，不访问桌面或时钟。
+/// 计算固定站立点的位置。根据按键、经过的时间和桌面提供的窗沿判断推进运动。
 public struct Bird {
     public private(set) var desktop: Desktop
     public private(set) var position: CGPoint
@@ -151,9 +151,10 @@ public struct Bird {
             let speed = direction * settings.walkSpeed
             guard speed != 0, let ledge = desktop.ledge(perch, at: position.x) else { return }
             let target = clampedX(position.x + speed * dt)
-            if ledge.span.contains(target) { position.x = target; return }
+            guard let edge = desktop.departure(from: ledge, walkingFrom: position.x, to: target) else {
+                position.x = target; return
+            }
             // 在离开这一段的瞬间开始下落，即使一步会越过整个遮挡区也不会穿过去。
-            let edge = speed > 0 ? ledge.span.upperBound : ledge.span.lowerBound
             let walkTime = (edge - position.x) / speed
             position.x = edge
             motion = .descending
@@ -185,8 +186,9 @@ public struct Bird {
         for ledge in desktop.ledges where ledge.y <= start.y && ledge.y >= endY {
             if ledge.y == start.y, ledge.perch == leaving { continue }
             let t = (start.y - ledge.y) / settings.descentSpeed
-            if ledge.span.contains(clampedX(start.x + vx * t)), ledge.y > (landing?.y ?? -.infinity) {
+            if desktop.supports(ledge, at: clampedX(start.x + vx * t)) {
                 landing = ledge
+                break
             }
         }
         if let landing {

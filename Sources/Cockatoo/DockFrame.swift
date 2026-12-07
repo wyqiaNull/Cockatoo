@@ -1,26 +1,43 @@
 import CoreGraphics
 
 /// 新版 Dock 有时上报整屏的透明窗口。沿实际可命中的底座找边，不把透明外框当窗沿。
-func dockFrame(in bounds: CGRect, on screen: CGRect, pointer: CGPoint, hitsDock: (CGPoint) -> Bool) -> CGRect? {
+func dockFrame(
+    in bounds: CGRect, on screen: CGRect, visibleFrame: CGRect, near foot: CGPoint, hitsDock: (CGPoint) -> Bool
+) -> CGRect? {
     let visible = bounds.intersection(screen)
     guard !visible.isEmpty, min(visible.width, visible.height) > 2 else { return nil }
     // 旧版系统直接给出窄条形窗口，保留其原始尺寸。
     if visible.height < screen.height / 2 || visible.width < screen.width / 2 { return bounds }
     guard !hitsDock(CGPoint(x: screen.midX, y: screen.midY)) else { return nil }
 
-    // 在底部、左侧或右侧寻找底座，与鼠标所在屏幕或系统语言无关。
-    var seeds: [CGPoint] = []
-    if screen.contains(pointer), min(pointer.y - screen.minY, pointer.x - screen.minX, screen.maxX - pointer.x) < 140 {
-        seeds.append(pointer)
-    }
-    for t: CGFloat in [0.5, 0.25, 0.75] {
-        for inset: CGFloat in [12, 4] {
-            seeds.append(CGPoint(x: screen.minX + t * screen.width, y: screen.minY + inset))
-            seeds.append(CGPoint(x: screen.minX + inset, y: screen.minY + t * screen.height))
-            seeds.append(CGPoint(x: screen.maxX - inset, y: screen.minY + t * screen.height))
+    // 沿每条屏边寻找真正能命中底座的点。自动隐藏时系统可能只保留触发条，
+    // 因此保留区域只能用于选取样点，不能直接作为底座尺寸。
+    func seed(length: CGFloat, reserved: CGFloat, footOffset: CGFloat, point: (CGFloat, CGFloat) -> CGPoint) -> CGPoint? {
+        let insets: [CGFloat] = reserved > 2 ? [reserved / 2, 12, 4] : [12, 4]
+        for along in [length / 2, footOffset, length / 4, length * 0.75] where (0..<length).contains(along) {
+            for inset in insets {
+                let p = point(along, inset)
+                if hitsDock(p) { return p }
+            }
         }
+        // 短底座可能偏在一侧。系统留有位置时沿该区域继续找，无需鼠标恰好指着底座。
+        if reserved > 2 {
+            let step = max(12, reserved / 2)
+            for along in stride(from: step / 2, to: length, by: step) {
+                let p = point(along, reserved / 2)
+                if hitsDock(p) { return p }
+            }
+        }
+        return nil
     }
-    guard let seed = seeds.first(where: hitsDock) else { return nil }
+    let seedPoint = seed(length: screen.width, reserved: visibleFrame.minY - screen.minY, footOffset: foot.x - screen.minX) {
+        CGPoint(x: screen.minX + $0, y: screen.minY + $1)
+    } ?? seed(length: screen.height, reserved: visibleFrame.minX - screen.minX, footOffset: foot.y - screen.minY) {
+        CGPoint(x: screen.minX + $1, y: screen.minY + $0)
+    } ?? seed(length: screen.height, reserved: screen.maxX - visibleFrame.maxX, footOffset: foot.y - screen.minY) {
+        CGPoint(x: screen.maxX - $1, y: screen.minY + $0)
+    }
+    guard let seed = seedPoint else { return nil }
     // 从底座内部向外二分，每个样点位于一个屏幕逻辑像素的中央。
     func span(_ lower: CGFloat, _ upper: CGFloat, _ inside: CGFloat, _ hit: (CGFloat) -> Bool) -> ClosedRange<CGFloat> {
         var a = Int(floor(lower)), b = Int(floor(inside))

@@ -151,15 +151,17 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let screens = NSScreen.screens
         guard let primary = screens.first else { panel.orderOut(nil); return }
         let screen = screens.first { $0.displayID == displayID } ?? primary
-        let windows = DesktopReader.windows(on: screen.frame, primaryTop: primary.frame.maxY)
+        let windows = DesktopReader.windows(on: screen, primaryTop: primary.frame.maxY, near: bird?.position)
         advanceClock()
         if displayID != screen.displayID || bird == nil {
             // 目标屏断开时才改选主屏，从新地面中央开始。
             if bird?.controlled == true { giveUpControl() }
             displayID = screen.displayID
-            bird = Bird(desktop: Desktop(screen: screen.frame, windows: windows ?? []))
-        } else if let bird, bird.desktop.screen != screen.frame || (windows != nil && windows != bird.desktop.windows) {
-            self.bird?.updateDesktop(Desktop(screen: screen.frame, windows: windows ?? bird.desktop.windows))
+            bird = Bird(desktop: DesktopReader.desktop(on: screen, windows: windows ?? [], ignoringPanel: panel.windowNumber))
+        } else if let previous = bird?.desktop, windows != nil || previous.screen != screen.frame {
+            // 即使窗口矩形不变，窗内的透明区域也可能移动。每次成功读取后复查脚下。
+            let desktop = DesktopReader.desktop(on: screen, windows: windows ?? previous.windows, ignoringPanel: panel.windowNumber)
+            bird?.updateDesktop(desktop)
         }
         if !panel.isVisible { panel.orderFrontRegardless() }
         present()

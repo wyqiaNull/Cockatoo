@@ -8,6 +8,13 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var panel: BirdPanel!
     private var view: BirdView!
     private var bird: Bird?
+    private let settingsFile: FlightSettingsFile
+    private lazy var flightSettings = FlightSettingsWindow(file: settingsFile) { [weak self] settings in
+        guard let self else { return }
+        advanceClock()
+        bird?.settings = settings
+        if visible { present() }
+    }
     private var displayID: CGDirectDisplayID?
     private var statusItem: NSStatusItem!
     private let visibilityItem = NSMenuItem()
@@ -22,8 +29,14 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private var screenLocked = false
     private var sessionInactive = false
     private var displayAsleep = false
-    private var visible: Bool { !userHidden && !screenLocked && !sessionInactive && !displayAsleep }
+    private var desktopAvailable: Bool { !screenLocked && !sessionInactive && !displayAsleep }
+    private var visible: Bool { desktopAvailable && !userHidden }
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+
+    init(settingsFile: FlightSettingsFile = .standard) {
+        self.settingsFile = settingsFile
+        super.init()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do { view = try BirdView() } catch {
@@ -33,14 +46,22 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         panel.contentView = view
         panel.delegate = self
         view.clickBird = { [weak self] in self?.takeControl() }
+        view.dragBird = { [weak self] point in
+            guard let self else { return }
+            bird?.drag(to: point)
+            present()
+        }
+        view.endBirdDrag = { [weak self] in self?.finishBirdPress() }
+        view.showSettings = { [weak self] in self?.flightSettings.show() }
         view.press = { [weak self] key, down in self?.change(key, down: down) }
-        view.escape = { [weak self] in self?.giveUpControl() }
+        view.escape = { [weak self] in self?.giveUpControl(returnToMenuBarOwner: true) }
         setupMenu()
         observeDesktop()
 
         // 启动时取鼠标所在屏幕。后续更新只根据显示器编号定位。
         let screens = NSScreen.screens
         displayID = (screens.first { NSMouseInRect(NSEvent.mouseLocation, $0.frame, false) } ?? screens.first)?.displayID
+        if let displayID { displayAsleep = CGDisplayIsAsleep(displayID) != 0 }
         if let session = CGSessionCopyCurrentDictionary() as? [String: Any] {
             sessionInactive =
                 session[kCGSessionOnConsoleKey as String] as? Bool == false
@@ -48,6 +69,18 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             screenLocked = session["CGSSessionScreenIsLocked"] as? Bool == true
         }
         refreshVisibility()
+        takeControl()
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard desktopAvailable else { return false }
+        // 再次打开时恢复原来的鸟。手动隐藏过的面板要先显示，才能接收键盘输入。
+        if userHidden {
+            userHidden = false
+            refreshVisibility()
+        }
+        takeControl()
+        return false
     }
 
     private func setupMenu() {
@@ -57,7 +90,10 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         button?.toolTip = "Cockatoo · 葵花凤头鹦鹉"
         let menu = NSMenu()
         menu.autoenablesItems = false
-        for title in ["Cockatoo · 葵花凤头鹦鹉", "点击鹦鹉开始操控", "A / D 移动，空格上飞，Esc 退出操控"] {
+        for title in [
+            "Cockatoo", "打开即可操控，点击鸟身可恢复",
+            "A / D 移动，空格飞行，S 跳下平台", "按住 Shift 加速，Esc 退出操控",
+        ] {
             menu.addItem(withTitle: title, action: nil, keyEquivalent: "").isEnabled = false
         }
         menu.addItem(.separator())
@@ -120,14 +156,12 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
     @objc private func wakeDisplay() { displayAsleep = false; refreshVisibility() }
 
     private func refreshVisibility() {
-        visibilityItem.title = userHidden ? "显示鹦鹉" : "隐藏鹦鹉"
+        visibilityItem.title = userHidden ? "显示 Cockatoo" : "隐藏 Cockatoo"
         guard visible else {
-            panel.acceptsControl = false
-            bird?.releaseControl()
+            releaseInput()
             panel.orderOut(nil)
-            frameTimer?.invalidate(); frameTimer = nil
+            pauseFrames()
             windowTimer?.invalidate(); windowTimer = nil
-            view.isPaused = true
             return
         }
         // 重新显示时先读新窗口位置。解锁不会改变用户手动隐藏的选择。
@@ -148,36 +182,67 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
 
     @objc private func pollDesktop() {
         guard visible else { return }
+        advanceClock()
+        updateDesktop()
+        if panel.isVisible { present() }
+    }
+
+    private func updateDesktop() {
         let screens = NSScreen.screens
         guard let primary = screens.first else { panel.orderOut(nil); return }
         let screen = screens.first { $0.displayID == displayID } ?? primary
+        // 按住鸟身时由鼠标决定位置。松手时再按最新的桌面判断支撑。
+        if view.isHoldingBird && displayID == screen.displayID { return }
         let windows = DesktopReader.windows(on: screen, primaryTop: primary.frame.maxY, near: bird?.position)
-        advanceClock()
         if displayID != screen.displayID || bird == nil {
             // 目标屏断开时才改选主屏，从新地面中央开始。
-            if bird?.controlled == true { giveUpControl() }
+            giveUpControl()
             displayID = screen.displayID
-            bird = Bird(desktop: DesktopReader.desktop(on: screen, windows: windows ?? [], ignoringPanel: panel.windowNumber))
+            let desktop = DesktopReader.desktop(on: screen, windows: windows ?? [], ignoringPanel: panel.windowNumber)
+            bird = Bird(desktop: desktop, settings: flightSettings.settings)
         } else if let previous = bird?.desktop, windows != nil || previous.screen != screen.frame {
             // 即使窗口矩形不变，窗内的透明区域也可能移动。每次成功读取后复查脚下。
             let desktop = DesktopReader.desktop(on: screen, windows: windows ?? previous.windows, ignoringPanel: panel.windowNumber)
             bird?.updateDesktop(desktop)
         }
         if !panel.isVisible { panel.orderFrontRegardless() }
+    }
+
+    private func finishBirdPress() {
+        if bird?.motion == .dragging {
+            // 松手时读取落点处最新的窗沿和程序坞，再决定站稳或缓降。
+            updateDesktop()
+            bird?.endDrag()
+        }
+        lastStep = now
         present()
     }
 
     private func advanceClock() {
         let t = now
         // 从菜单跟踪或睡眠返回时不补跑积压的时间。按键之间仍按实际间隔积分。
-        bird?.advance(min(0.12, max(0, t - lastStep)))
+        if !view.isHoldingBird { bird?.advance(min(0.12, max(0, t - lastStep))) }
         lastStep = t
     }
 
     @objc private func stepFrame() { advanceClock(); present() }
 
+    private func pauseFrames() {
+        frameTimer?.invalidate()
+        frameTimer = nil
+        view.isPaused = true
+    }
+
     private func present() {
         guard let bird else { return }
+        let origin = CGPoint(x: bird.position.x - BirdAnimation.size.width / 2, y: bird.position.y)
+        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
+        // 抓住时保留按下那一帧的姿势，移动面板也不会把翼尖换成透明像素。
+        if view.isHoldingBird {
+            pauseFrames()
+            updateHitRegion()
+            return
+        }
         let t = now
         var action = bird.animation
         if action == .rest {
@@ -205,8 +270,6 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
             view.display(action, frame: frame, facing: bird.facing)
             lastVisualChange = t
         }
-        let origin = CGPoint(x: bird.position.x - BirdAnimation.size.width / 2, y: bird.position.y)
-        if panel.frame.origin != origin { panel.setFrameOrigin(origin) }
         updateHitRegion()
 
         // 停稳后留出最后一帧的显示时间，然后暂停 SpriteKit 和动作时钟，保留低频窗沿检测。
@@ -218,24 +281,24 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 frameTimer = timer
             }
         } else {
-            frameTimer?.invalidate(); frameTimer = nil
-            view.isPaused = true
+            pauseFrames()
         }
     }
 
     private func updateHitRegion() {
         guard visible, panel.isVisible else { return }
         let local = panel.convertPoint(fromScreen: NSEvent.mouseLocation)
-        let ignore = !view.containsBird(at: local)
+        let ignore = !view.isHoldingBird && !view.containsBird(at: local)
         if panel.ignoresMouseEvents != ignore { panel.ignoresMouseEvents = ignore }
     }
 
     private func takeControl() {
-        guard visible, bird != nil else { return }
+        guard visible, bird != nil, panel.isVisible else { return }
         advanceClock()
         panel.acceptsControl = true
         panel.makeKey()
         if panel.isKeyWindow, panel.makeFirstResponder(view) { bird?.takeControl() } else { panel.acceptsControl = false }
+        present()
     }
 
     private func change(_ key: BirdKey, down: Bool) {
@@ -245,22 +308,32 @@ final class CompanionApp: NSObject, NSApplicationDelegate, NSWindowDelegate {
         present()
     }
 
-    private func giveUpControl() {
-        guard bird?.controlled == true else { return }
+    private func releaseInput() {
         advanceClock()
+        view.cancelBirdPress()
         bird?.releaseControl()
         panel.acceptsControl = false
+    }
+
+    private func giveUpControl(returnToMenuBarOwner: Bool = false) {
+        guard bird?.controlled == true || view.isHoldingBird else { return }
+        releaseInput()
         // 非激活面板收起时 AppKit 把键盘还给原应用，再只显示、不取焦点。
         if panel.isKeyWindow { panel.orderOut(nil); if visible { panel.orderFrontRegardless() } }
         if visible { present() }
+
+        // 系统重新打开 Cockatoo 时可能激活整个应用。Esc 把前台交回仍拥有菜单栏的应用。
+        if returnToMenuBarOwner, NSRunningApplication.current.isActive,
+           let owner = NSWorkspace.shared.menuBarOwningApplication, owner != .current {
+            NSApp.yieldActivation(to: owner)
+            owner.activate(options: [])
+        }
     }
 
     func windowDidResignKey(_ notification: Notification) {
         // 点击其他应用时不调整窗口顺序，避免重新抢走刚交还的焦点。
-        if bird?.controlled == true {
-            advanceClock()
-            bird?.releaseControl()
-            panel.acceptsControl = false
+        if bird?.controlled == true || view.isHoldingBird {
+            releaseInput()
             if visible { present() }
         }
     }

@@ -3,7 +3,7 @@ import CockatooCore
 import ImageIO
 import SpriteKit
 
-/// 在所有空间显示鹦鹉。只有明确点击鸟身时，这个面板才可接收键盘焦点。
+/// 在所有空间显示鹦鹉。打开应用或点击鸟身时，面板可以接收键盘焦点。
 @MainActor
 final class BirdPanel: NSPanel {
     var acceptsControl = false
@@ -37,8 +37,14 @@ final class BirdPanel: NSPanel {
 @MainActor
 final class BirdView: SKView {
     var clickBird: (() -> Void)?
+    var dragBird: ((CGPoint) -> Void)?
+    var endBirdDrag: (() -> Void)?
+    var showSettings: (() -> Void)?
     var press: ((BirdKey, Bool) -> Void)?
     var escape: (() -> Void)?
+    private var grabOffset: CGPoint?
+    private var didDrag = false
+    var isHoldingBird: Bool { grabOffset != nil }
     private let sprite = SKSpriteNode()
     private var textures: [[SKTexture]] = []
     private var mask: [UInt8] = []
@@ -101,6 +107,12 @@ final class BirdView: SKView {
         mask = (0..<mw * mh).map { pixels[$0 * 4 + 3] }
         display(.rest, frame: 0, facing: .front)
         presentScene(scene)
+
+        let contextMenu = NSMenu()
+        contextMenu.allowsContextMenuPlugIns = false
+        contextMenu.addItem(withTitle: "设置", action: #selector(openSettings), keyEquivalent: "").target = self
+        contextMenu.addItem(withTitle: "退出", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "").target = NSApp
+        menu = contextMenu
     }
 
     required init?(coder: NSCoder) { nil }
@@ -120,12 +132,57 @@ final class BirdView: SKView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if containsBird(at: convert(event.locationInWindow, from: nil)) { clickBird?() }
+        let point = convert(event.locationInWindow, from: nil)
+        guard containsBird(at: point) else { return }
+        // 只在按下时命中检测，抓点始终相对于站立点（画布底边中点）。
+        grabOffset = CGPoint(x: point.x - bounds.midX, y: point.y - bounds.minY)
+        didDrag = false
+        clickBird?()
     }
+
+    private func moveGrabbedBird(with event: NSEvent) {
+        guard let grabOffset else { return }
+        let cursor = event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
+        dragBird?(CGPoint(x: cursor.x - grabOffset.x, y: cursor.y - grabOffset.y))
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isHoldingBird else { return }
+        didDrag = true
+        moveGrabbedBird(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isHoldingBird else { return }
+        // 松手事件可能比最后一次拖动更远。单击只恢复操控，不改变站立点。
+        if didDrag { moveGrabbedBird(with: event) }
+        cancelBirdPress()
+        endBirdDrag?()
+        // 松手后才恢复运动，此时也能接上点击前或拖动中按住的 Shift。
+        press?(.shift, event.modifierFlags.contains(.shift))
+    }
+
+    func cancelBirdPress() {
+        grabOffset = nil
+        didDrag = false
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        containsBird(at: convert(event.locationInWindow, from: nil)) ? menu : nil
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        if let menu = menu(for: event) {
+            NSMenu.popUpContextMenu(menu, with: event, for: self)
+        }
+    }
+
+    @objc private func openSettings() { showSettings?() }
 
     private func movementKey(_ keyCode: UInt16) -> BirdKey? {
         switch keyCode {
         case 0: .left
+        case 1: .drop
         case 2: .right
         case 49: .space
         default: nil
@@ -139,6 +196,11 @@ final class BirdView: SKView {
     override func keyUp(with event: NSEvent) {
         guard let key = movementKey(event.keyCode) else { super.keyUp(with: event); return }
         press?(key, false)
+    }
+    override func flagsChanged(with event: NSEvent) {
+        // 左右 Shift 共用修饰状态，只松开其中一个时仍保持加速。
+        guard event.keyCode == 56 || event.keyCode == 60 else { super.flagsChanged(with: event); return }
+        press?(.shift, event.modifierFlags.contains(.shift))
     }
     override func cancelOperation(_ sender: Any?) { escape?() }
 }

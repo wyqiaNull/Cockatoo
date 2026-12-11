@@ -18,7 +18,7 @@ public struct Bird {
     public private(set) var motion = Motion.standing(.ground)
     public private(set) var controlled = false
     private var heldKeys: [BirdKey] = []
-    private var drop: (perches: [Perch], ignoresHeldDirection: Bool)?
+    private var ignoredPerches: [Perch] = []
     public var settings: MovementSettings
 
     public init(desktop: Desktop, settings: MovementSettings = .init()) {
@@ -28,8 +28,7 @@ public struct Bird {
     }
 
     private var direction: CGFloat {
-        guard drop?.ignoresHeldDirection != true else { return 0 }
-        return switch heldKeys.last(where: { $0 == .left || $0 == .right }) {
+        switch heldKeys.last(where: { $0 == .left || $0 == .right }) {
         case .left: -1
         case .right: 1
         default: 0
@@ -77,7 +76,7 @@ public struct Bird {
     public mutating func drag(to point: CGPoint) {
         if motion != .dragging {
             heldKeys.removeAll()
-            drop = nil
+            ignoredPerches.removeAll()
             motion = .dragging
         }
         position = point
@@ -97,7 +96,7 @@ public struct Bird {
         heldKeys.append(key)
         switch key {
         case .space:
-            drop = nil
+            ignoredPerches.removeAll()
             // 只有从支撑面起跳才有初速，在空中重新按住直接匀速上飞。
             if case .standing = motion {
                 motion = .rising(burstRemaining: MovementSettings.jumpDuration)
@@ -107,16 +106,12 @@ public struct Bird {
         case .drop:
             guard case let .standing(perch) = motion, perch != .ground else { return }
             // 上下相接的窗口可能各有一条边沿托住站立点，这些重合的边沿需要一起穿过。
-            let perches = desktop.ledges.filter { ledge in
+            ignoredPerches = desktop.ledges.filter { ledge in
                 ledge.y == position.y && ledge.perch != .ground
                     && (ledge.perch == perch || desktop.supports(ledge, at: position.x))
             }.map(\.perch)
-            // 行走中跳下也先垂直缓降，落地后仍按着方向键就继续走。
-            drop = (perches, ignoresHeldDirection: true)
             motion = .descending
-        case .left, .right:
-            drop?.ignoresHeldDirection = false
-        case .shift:
+        case .left, .right, .shift:
             break
         }
     }
@@ -214,7 +209,7 @@ public struct Bird {
         var landing: Ledge?
         // 按穿过边沿那一刻的横坐标判断。薄窗口、窄边沿和快速斜降均适用。
         for ledge in desktop.ledges where ledge.y <= start.y && ledge.y >= endY {
-            if ledge.perch == leaving || drop?.perches.contains(ledge.perch) == true { continue }
+            if ledge.perch == leaving || ignoredPerches.contains(ledge.perch) { continue }
             let t = (start.y - ledge.y) / descentSpeed
             if desktop.supports(ledge, at: clampedX(start.x + vx * t)) {
                 landing = ledge
@@ -224,7 +219,7 @@ public struct Bird {
         if let landing {
             let t = (start.y - landing.y) / descentSpeed
             position = CGPoint(x: clampedX(start.x + vx * t), y: landing.y)
-            drop = nil
+            ignoredPerches.removeAll()
             motion = .standing(landing.perch)
             if dt > t { advance(dt - t) }
         } else {

@@ -20,7 +20,7 @@ When Cockatoo starts, the bird appears at the bottom center of the screen contai
 
 - Press `A` to move left or `D` to move right.
 - Tap the space bar to jump, hold it to fly up, and release it to descend slowly. While airborne, press `A` or `D` to glide onto a window edge or the Dock.
-- Press `S` on the top or bottom edge of a window or the Dock to drop straight down to the next platform. The ground is the lowest platform.
+- Press `S` on the top or bottom edge of a window or the Dock to drop through it. Hold `A` or `D` to glide in that direction, or release both to descend straight down. Pressing `S` on the ground keeps you there.
 - Hold `Shift` to move at 1.5 times the current horizontal and vertical speeds. Release it to return to normal speed.
 - Press `Esc` or click another app to stop controlling Cockatoo. Click the bird or reopen Cockatoo to resume.
 - Click and hold the bird to drag it. Release it in midair and it will descend gently from that spot.

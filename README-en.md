@@ -6,7 +6,17 @@ Cockatoo is a desktop pet for macOS. Guide this sulphur-crested cockatoo along t
 
 ![Cockatoo raising its crest, walking, and flying](assets/motion.gif)
 
-## Getting started
+## Download and install
+
+[Download Cockatoo v0.1.0 (ZIP)](https://github.com/wyqiaNull/Cockatoo/releases/download/v0.1.0/Cockatoo-v0.1.0-macOS-arm64.zip) for Macs with Apple silicon running macOS 14 or later. Unzip the download, drag `Cockatoo.app` into Applications, and double-click it.
+
+This version has not been notarized by Apple. If macOS says Apple could not verify `Cockatoo.app` the first time you open it, confirm that you downloaded it from this project's release page, then follow these steps.
+
+1. Click **Done** in the alert.
+2. Open **System Settings → Privacy & Security**, scroll down to the message about `Cockatoo.app`, and click **Open Anyway**.
+3. Follow the prompt to confirm and open the app.
+
+## Build from source
 
 You'll need macOS 14 or later and the Xcode Command Line Tools with Swift 6 or later. Download the project, open Terminal, and run this command from the project root.
 

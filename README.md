@@ -6,7 +6,17 @@ Cockatoo 是一只 macOS 桌宠。你可以操控这只葵花凤头鹦鹉沿着�
 
 ![鹦鹉展冠、行走和飞行的动画预览](assets/motion.gif)
 
-## 启动
+## 下载与安装
+
+[下载 Cockatoo v0.1.0（ZIP）](https://github.com/wyqiaNull/Cockatoo/releases/download/v0.1.0/Cockatoo-v0.1.0-macOS-arm64.zip)，适用于运行 macOS 14 或更新版本的 Apple 芯片 Mac。解压后，将 `Cockatoo.app` 拖入「应用程序」文件夹，双击打开。
+
+此版本未经 Apple 公证。如果首次打开时提示 Apple 无法验证 `Cockatoo.app`，请确认应用来自本项目的发布页，再按以下步骤操作。
+
+1. 在提示框中点「完成」。
+2. 打开「系统设置」→「隐私与安全性」，向下找到关于 `Cockatoo.app` 的提示，点「仍要打开」。
+3. 按系统提示确认打开应用。
+
+## 从源码构建
 
 需要 macOS 14 或更新版本，以及包含 Swift 6 或更新版本的 Xcode 命令行工具。下载项目后，在终端进入项目根目录，运行：
 
